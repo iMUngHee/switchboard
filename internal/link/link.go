@@ -523,6 +523,11 @@ func (l *Link) turn(stop, roundCtx context.Context, d *direction) (time.Duration
 		d.st.PendingAck = p
 		return l.save()
 	}
+	// A wake-up already waiting asked for a round, and this one answers it:
+	// left behind, it would end the pause after this round at once, ahead of
+	// the not-before the round returns. One that comes while the round runs
+	// still wakes the next pause.
+	l.drainWake(d)
 	o := l.runRound(ctx, &e, d.round, in)
 	if l.gate != nil && (o.Class == round.NeedsHuman || o.Class == round.Auth) {
 		// Dropped before the stop is marked, so the login watcher's first
@@ -651,6 +656,18 @@ func (l *Link) wakeAll() {
 		select {
 		case w <- struct{}{}:
 		default:
+		}
+	}
+}
+
+// drainWake takes a wake-up waiting for direction d, if any.
+func (l *Link) drainWake(d *direction) {
+	for i, x := range l.dirs {
+		if x == d {
+			select {
+			case <-l.wake[i]:
+			default:
+			}
 		}
 	}
 }

@@ -482,7 +482,7 @@ func TestGateHonorsNotBefore(t *testing.T) {
 		}
 		return idle
 	}
-	l.dirs[0].poll = time.Hour // only the inbound direction is watched
+	l.dirs[0].poll = time.Hour             // only the inbound direction is watched
 	l.dirs[1].poll = 50 * time.Millisecond // shorter than the not-before, which must win
 	l.st.Outbound.NotBefore = time.Now().Add(time.Hour)
 	ctx, cancel := context.WithCancel(t.Context())

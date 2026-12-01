@@ -158,6 +158,43 @@ func TestRunWakesOnOnceRequest(t *testing.T) {
 	<-done
 }
 
+// TestWakeBeforeARoundIsAnsweredByIt: a wake-up that arrives before a round
+// starts, as a resume's does when the direction is about to run anyway, is
+// answered by that round; it does not end the pause after it ahead of the
+// not-before the round returned.
+func TestWakeBeforeARoundIsAnsweredByIt(t *testing.T) {
+	l, _ := testLink(t, newClock())
+	l.now = time.Now
+	l.tick = 10 * time.Millisecond
+	l.dirs[0].poll = time.Hour // only the inbound direction is watched
+	l.st.Outbound.NotBefore = time.Now().Add(time.Hour)
+	l.dirs[1].poll = 50 * time.Millisecond // shorter than the not-before, which must win
+	var runs atomic.Int32
+	var first atomic.Value
+	l.runRound = func(context.Context, *round.Engine, round.Direction, round.Input) round.Outcome {
+		if runs.Add(1) == 1 {
+			nb := time.Now().Add(400 * time.Millisecond)
+			first.Store(nb)
+			return round.Outcome{Class: round.Idle, Contact: true, NotBefore: nb}
+		}
+		return idle
+	}
+	l.wake[1] <- struct{}{} // queued before the first round, which runs at once
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { l.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	waitFor(t, "the first round", func() bool { return runs.Load() >= 1 })
+	nb := first.Load().(time.Time)
+	for time.Now().Before(nb.Add(-50 * time.Millisecond)) {
+		if n := runs.Load(); n != 1 {
+			t.Fatalf("%d rounds before the not-before", n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	waitFor(t, "a round after the not-before", func() bool { return runs.Load() >= 2 })
+}
+
 // TestFarEndpoint: a configured link becomes the endpoint its table names.
 func TestFarEndpoint(t *testing.T) {
 	ssh := filepath.Join(t.TempDir(), "ssh")
