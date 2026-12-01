@@ -204,11 +204,11 @@ func TestSameMaster(t *testing.T) {
 	if sameMaster(a, touched) {
 		t.Fatal("the same inode with a later time is the same master")
 	}
-	b := socketFile(t, dir, "b")
+	socketFile(t, dir, "b")
 	if err := os.Chtimes(filepath.Join(dir, "b"), later, later); err != nil {
 		t.Fatal(err)
 	}
-	b, err = os.Stat(filepath.Join(dir, "b"))
+	b, err := os.Stat(filepath.Join(dir, "b"))
 	if err != nil {
 		t.Fatal(err)
 	}
