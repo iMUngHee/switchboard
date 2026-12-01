@@ -37,6 +37,7 @@ hint = "run `ssh vm.example.com` once"   # optional; shown when the link needs y
 host = "vm.example.com"              # required
 pager = "/home/me/.local/bin/pager"  # required; absolute on the far side
 options = ["-o", "IdentitiesOnly=yes"]   # optional; given to ssh before its own
+wait_for_master = false              # optional; default false; true runs no ssh until an ssh master listens
 
 [link.box]
 remote_peer = "laptop"
@@ -104,6 +105,25 @@ since Windows OpenSSH has no connection sharing.
   a POSIX one; for anything else, use `exec` with your own ssh command.
 - `options` come before switchboard's own, so they win: ssh keeps the first
   value of an option.
+- `wait_for_master = true` runs no ssh to the far side until an ssh master
+  listens on a ControlPath of the host or of a hop of its ProxyJump. It is
+  for a far side whose second factor only a person's `ssh HOST` gives, where
+  batch-mode ssh without that master can only fail: after a boot, first while
+  the network comes up, then over credentials, which stops the link and tells
+  you. With it, each direction waits quietly instead, looks again every 30
+  seconds, and runs as soon as a master is up; nothing is told, and `status`
+  shows `waiting for an ssh master since` a time (master_wait_since in
+  `--json`). It assumes the login a person must do happens where the master
+  is; if ssh still fails over credentials, the link stops and tells you as
+  before. The ControlPaths come from `ssh -G` (see the laptop in
+  [scenarios.md](scenarios.md)); an answer that found a master is kept for up
+  to ten minutes, so a ControlPath changed in ssh_config while the old master
+  still listens is followed only then. Without an answer naming a ControlPath
+  the link keeps waiting, and logs a warning when ssh -G answers with none.
+  `check` and `once` say why the link waits instead of reaching the far side;
+  a `once` handed to a running switchboard looks for a master the same way.
+  `enroll` does not wait. Windows OpenSSH has no connection sharing, so there
+  the link is refused.
 
 ### [link.NAME.exec]
 
@@ -119,7 +139,8 @@ macOS shows a notification, Linux uses `notify-send` when it is installed, and
 Windows writes to the log. The states are `auth`, `offline`, `degraded`,
 `needs-human`, and `ok` when the link works again. After `auth` the link stops
 until `switchboard resume`, or until a login leaves a ControlMaster up; after
-`offline` it is tried every 30 minutes, and at once when the machine wakes.
+`offline` it is tried every 30 minutes, and at once when the machine wakes. A
+link with `wait_for_master` tells nothing while it waits for a master.
 
 ## State and logs
 

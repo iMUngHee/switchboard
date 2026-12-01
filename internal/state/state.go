@@ -51,8 +51,9 @@ type Direction struct {
 	LastSuccess         time.Time `json:"last_success,omitzero"` // last round with finals
 	LastContact         time.Time `json:"last_contact,omitzero"` // last stage that reached the far side and exited as pager does
 	NotBefore           time.Time `json:"not_before,omitzero"`
-	WaitingSince        time.Time `json:"waiting_since,omitzero"` // waiting on relay wait since then
-	NoWaitUntil         time.Time `json:"no_wait_until,omitzero"` // the From side has no relay wait: polling until then
+	WaitingSince        time.Time `json:"waiting_since,omitzero"`     // waiting on relay wait since then
+	NoWaitUntil         time.Time `json:"no_wait_until,omitzero"`     // the From side has no relay wait: polling until then
+	MasterWaitSince     time.Time `json:"master_wait_since,omitzero"` // held since then: wait_for_master and no ssh master listens
 	ConsecutiveFailures int       `json:"consecutive_failures,omitempty"`
 	// PendingAck holds correlated result lines awaiting `relay ack`,
 	// verbatim, each without its LF. They are written here before ack runs,

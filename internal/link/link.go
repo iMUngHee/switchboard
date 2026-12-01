@@ -79,8 +79,11 @@ type Link struct {
 	// ssh, or with no connection sharing. resumedFor is the masters' sockets
 	// the link resumed for; l.mu guards it.
 	controlPaths func(ctx context.Context) []string
-	resumedFor   []os.FileInfo
-	resumes      uint64 // how many resumes this process made, which tells one stop from the next
+	// gate holds the link's ssh until a master listens (gate.go); nil
+	// unless wait_for_master is set.
+	gate       *masterGate
+	resumedFor []os.FileInfo
+	resumes    uint64 // how many resumes this process made, which tells one stop from the next
 
 	// Seams for tests.
 	now      func() time.Time
@@ -123,6 +126,10 @@ func Open(ctx context.Context, opt Options) (*Link, error) {
 	if err != nil {
 		return nil, fmt.Errorf("link %s: %w", opt.Name, err)
 	}
+	gate, err := newMasterGate(far, opt.Config)
+	if err != nil {
+		return nil, fmt.Errorf("link %s: %w", opt.Name, err)
+	}
 	id, err := relayID(ctx, opt.Engine.Runner, local)
 	if err != nil {
 		return nil, fmt.Errorf("link %s: this store: %w", opt.Name, err)
@@ -151,8 +158,8 @@ func Open(ctx context.Context, opt Options) (*Link, error) {
 	// left there until a backoff and a round have passed.
 	stale := false
 	for _, d := range []*state.Direction{&st.Outbound, &st.Inbound} {
-		stale = stale || !d.WaitingSince.IsZero() || !d.NoWaitUntil.IsZero()
-		d.WaitingSince, d.NoWaitUntil = time.Time{}, time.Time{}
+		stale = stale || !d.WaitingSince.IsZero() || !d.NoWaitUntil.IsZero() || !d.MasterWaitSince.IsZero()
+		d.WaitingSince, d.NoWaitUntil, d.MasterWaitSince = time.Time{}, time.Time{}, time.Time{}
 	}
 
 	l := &Link{opt: opt, key: key, lock: lock, st: st, notified: Healthy,
@@ -160,8 +167,9 @@ func Open(ctx context.Context, opt Options) (*Link, error) {
 			return e.Run(ctx, d, in)
 		}}
 	l.runWait = l.relayWait
+	l.gate = gate
 	if s, ok := far.(transport.SSHEndpoint); ok && !s.Windows {
-		l.controlPaths = func(ctx context.Context) []string { return sshControlPaths(ctx, s, masterCheck) }
+		l.controlPaths = func(ctx context.Context) []string { p, _ := sshControlPaths(ctx, s, masterCheck); return p }
 	}
 	l.awake = l.now()
 	cfg := opt.Config
@@ -247,7 +255,7 @@ func (l *Link) mayWait(d *direction) bool {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return d.settled && !l.st.NeedsHuman && !l.now().Before(d.st.NoWaitUntil)
+	return d.settled && !l.st.NeedsHuman && !d.held() && !l.now().Before(d.st.NoWaitUntil)
 }
 
 // await runs relay wait on the side d's mail comes from and returns when it
@@ -257,6 +265,17 @@ func (l *Link) mayWait(d *direction) bool {
 // the network. A wait holds no round slot and does not get the grace rounds
 // get at shutdown. It is always ended and reaped before await returns.
 func (l *Link) await(ctx context.Context, i int, d *direction) bool {
+	// Inbound, relay wait runs on the far side, through ssh: without a
+	// master it is not started, and the round that follows holds instead.
+	if l.gate != nil && d == l.dirs[1] {
+		_, _, up := l.master(ctx)
+		if ctx.Err() != nil {
+			return false
+		}
+		if !up || l.stopped() {
+			return true
+		}
+	}
 	// Saved, so status can say the direction is waiting and since when. The
 	// round that follows clears it in its own save. A mark that the From side
 	// has no relay wait has run out by now (see mayWait): it goes, so status
@@ -339,6 +358,13 @@ func (l *Link) answered(ctx context.Context, i int, d *direction, a waitAnswer) 
 	if a == waitMissing {
 		l.opt.Log.Info("relay wait unavailable, polling", "link", l.opt.Name, "direction", d.name, "retry_in", WaitRetry.String())
 	} else {
+		// A wait that failed with the master gone: the round that follows
+		// holds at once, rather than after a poll.
+		if l.gate != nil && d == l.dirs[1] {
+			if _, _, up := l.master(ctx); !up {
+				return ctx.Err() == nil
+			}
+		}
 		l.opt.Log.Debug("relay wait failed, polling once", "link", l.opt.Name, "direction", d.name)
 	}
 	return l.sleep(ctx, i, d.poll)
@@ -446,6 +472,20 @@ func (l *Link) turn(stop, roundCtx context.Context, d *direction) (time.Duration
 	if stop.Err() != nil {
 		return 0, round.Outcome{Class: round.Stopped}
 	}
+	var path string
+	if l.gate != nil {
+		// The master is looked for before taking a round slot, so a slow
+		// ssh -G or socket holds up no other link; inside the slot only the
+		// one found is looked at again.
+		p, _, up := l.master(stop)
+		switch {
+		case stop.Err() != nil:
+			return 0, round.Outcome{Class: round.Stopped}
+		case !up:
+			return l.hold(d)
+		}
+		path = p
+	}
 	if l.opt.Sem != nil {
 		select {
 		case l.opt.Sem <- struct{}{}:
@@ -456,6 +496,20 @@ func (l *Link) turn(stop, roundCtx context.Context, d *direction) (time.Duration
 		if stop.Err() != nil { // both were ready, and select chose at random
 			return 0, round.Outcome{Class: round.Stopped}
 		}
+	}
+	if l.gate != nil {
+		m, up := l.stillUp(stop, path)
+		switch {
+		case stop.Err() != nil:
+			return 0, round.Outcome{Class: round.Stopped}
+		case l.stopped(): // the other direction stopped the link meanwhile
+			return 0, round.Outcome{Class: round.NeedsHuman}
+		case !up:
+			// Gone, or its answer expired, while the slot was awaited: look
+			// again at once, outside the slot.
+			return 0, round.Outcome{Class: round.Idle, Code: CodeNoMaster}
+		}
+		l.admit(d, m)
 	}
 	ctx := roundCtx
 	l.mu.Lock()
@@ -470,6 +524,11 @@ func (l *Link) turn(stop, roundCtx context.Context, d *direction) (time.Duration
 		return l.save()
 	}
 	o := l.runRound(ctx, &e, d.round, in)
+	if l.gate != nil && (o.Class == round.NeedsHuman || o.Class == round.Auth) {
+		// Dropped before the stop is marked, so the login watcher's first
+		// look at it asks ssh -G anew.
+		l.gate.invalidate()
+	}
 
 	l.mu.Lock()
 	if s := l.farStore(d, o); s != "" {

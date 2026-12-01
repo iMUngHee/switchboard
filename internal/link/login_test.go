@@ -87,7 +87,7 @@ func TestResumeOnLogin(t *testing.T) {
 		t.Fatal("the auth failure did not stop the link")
 	}
 	first := socketFile(t, dir, "m")
-	l.resumeOnLogin(first)
+	l.resumeOnLogin(first, l.resumes)
 	if l.stopped() {
 		t.Fatal("a master did not resume the link")
 	}
@@ -102,14 +102,14 @@ func TestResumeOnLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.resumeOnLogin(again)
+	l.resumeOnLogin(again, l.resumes)
 	if !l.stopped() {
 		t.Fatal("the same master resumed the link twice")
 	}
 
 	// A new login: a new socket at the same path.
 	time.Sleep(10 * time.Millisecond) // a later modification time, on file systems that keep coarse ones
-	l.resumeOnLogin(socketFile(t, dir, "m"))
+	l.resumeOnLogin(socketFile(t, dir, "m"), l.resumes)
 	if l.stopped() {
 		t.Fatal("a new master did not resume the link")
 	}
@@ -128,7 +128,7 @@ func TestResumeOnLogin(t *testing.T) {
 			l, _ := testLink(t, newClock(), o)
 			l.step(t.Context(), l.dirs[0])
 			wasStopped := l.stopped()
-			l.resumeOnLogin(socketFile(t, t.TempDir(), "m"))
+			l.resumeOnLogin(socketFile(t, t.TempDir(), "m"), l.resumes)
 			if l.stopped() != wasStopped || len(l.resumedFor) != 0 {
 				t.Fatalf("after %s: stopped %v, was %v, resumedFor %v", o.Class, l.stopped(), wasStopped, l.resumedFor)
 			}
@@ -142,14 +142,14 @@ func TestResumeOnLogin(t *testing.T) {
 		a, b := socketFile(t, dir, "a"), socketFile(t, dir, "b")
 		for i, m := range []os.FileInfo{a, b} {
 			l.step(t.Context(), l.dirs[1])
-			l.resumeOnLogin(m)
+			l.resumeOnLogin(m, l.resumes)
 			if l.stopped() {
 				t.Fatalf("master %d did not resume the link", i)
 			}
 		}
 		l.step(t.Context(), l.dirs[1])
 		for i, m := range []os.FileInfo{a, b, a} {
-			if l.resumeOnLogin(m); !l.stopped() {
+			if l.resumeOnLogin(m, l.resumes); !l.stopped() {
 				t.Fatalf("look %d: a master resumed the link a second time", i)
 			}
 		}
@@ -164,18 +164,18 @@ func TestResumeOnLogin(t *testing.T) {
 			m := socketFile(t, dir, strconv.Itoa(i))
 			ms = append(ms, m)
 			l.step(t.Context(), l.dirs[1])
-			l.resumeOnLogin(m)
+			l.resumeOnLogin(m, l.resumes)
 		}
 		if len(l.resumedFor) != maxResumedFor {
 			t.Fatalf("%d masters remembered, want %d", len(l.resumedFor), maxResumedFor)
 		}
 		l.step(t.Context(), l.dirs[1])
 		for _, m := range []os.FileInfo{ms[1], ms[maxResumedFor]} {
-			if l.resumeOnLogin(m); !l.stopped() {
+			if l.resumeOnLogin(m, l.resumes); !l.stopped() {
 				t.Fatal("a remembered master resumed the link again")
 			}
 		}
-		if l.resumeOnLogin(ms[0]); l.stopped() {
+		if l.resumeOnLogin(ms[0], l.resumes); l.stopped() {
 			t.Fatal("the forgotten master did not resume the link")
 		}
 	})
@@ -368,7 +368,7 @@ func TestSSHControlPaths(t *testing.T) {
 
 	t.Run("the host's own", func(t *testing.T) {
 		s := fakeSSH(t, map[string]string{"vm.example.com": "user me\ncontrolmaster auto\ncontrolpath /tmp/cm/vm\n"}, "")
-		if got := sshControlPaths(t.Context(), s, masterCheck); !slices.Equal(got, []string{"/tmp/cm/vm"}) {
+		if got, _ := sshControlPaths(t.Context(), s, masterCheck); !slices.Equal(got, []string{"/tmp/cm/vm"}) {
 			t.Fatalf("paths %q", got)
 		}
 		if got := calls(t); !slices.Equal(got, []string{hostCall}) {
@@ -382,8 +382,8 @@ func TestSSHControlPaths(t *testing.T) {
 			"a.example.com":  "controlpath /tmp/cm/a\n",
 			"b.example.com":  "controlpath /tmp/cm/b\n",
 		}, "")
-		if got := sshControlPaths(t.Context(), s, masterCheck); !slices.Equal(got, []string{"/tmp/cm/a", "/tmp/cm/b"}) {
-			t.Fatalf("paths %q", got)
+		if got, complete := sshControlPaths(t.Context(), s, masterCheck); !slices.Equal(got, []string{"/tmp/cm/a", "/tmp/cm/b"}) || !complete {
+			t.Fatalf("paths %q complete %v", got, complete)
 		}
 		want := []string{hostCall, "-F /dev/null -l me -p 2200 -G -- a.example.com", "-F /dev/null -J me@a.example.com:2200 -G -- b.example.com"}
 		if got := calls(t); !slices.Equal(got, want) {
@@ -397,29 +397,32 @@ func TestSSHControlPaths(t *testing.T) {
 			"a":              "controlpath /tmp/cm/a\n",
 			"b":              "controlpath /tmp/cm/vm\n",
 		}, "")
-		if got := sshControlPaths(t.Context(), s, masterCheck); !slices.Equal(got, []string{"/tmp/cm/vm", "/tmp/cm/a"}) {
+		if got, _ := sshControlPaths(t.Context(), s, masterCheck); !slices.Equal(got, []string{"/tmp/cm/vm", "/tmp/cm/a"}) {
 			t.Fatalf("paths %q", got)
 		}
 	})
 
 	t.Run("names none", func(t *testing.T) {
 		for _, tc := range []struct {
-			name    string
-			configs map[string]string
-			want    []string
+			name     string
+			configs  map[string]string
+			want     []string
+			complete bool
 		}{
-			{"no control path, no jump", map[string]string{"vm.example.com": "user me\nhostname vm.example.com\n"}, nil},
-			{"control path none", map[string]string{"vm.example.com": "controlpath none\nproxyjump none\n"}, nil},
-			{"ssh -G fails for the host", map[string]string{"a": "controlpath /tmp/cm/a\n"}, nil},
-			{"ssh -G prints, then fails", map[string]string{"vm.example.com": "!controlpath /tmp/cm/vm\n"}, nil},
-			{"a jump host's ssh -G prints, then fails", map[string]string{"vm.example.com": "proxyjump a\n", "a": "!controlpath /tmp/cm/a\n"}, nil},
+			{"no control path, no jump", map[string]string{"vm.example.com": "user me\nhostname vm.example.com\n"}, nil, true},
+			{"control path none", map[string]string{"vm.example.com": "controlpath none\nproxyjump none\n"}, nil, true},
+			{"ssh -G fails for the host", map[string]string{"a": "controlpath /tmp/cm/a\n"}, nil, false},
+			{"ssh -G prints, then fails", map[string]string{"vm.example.com": "!controlpath /tmp/cm/vm\n"}, nil, false},
+			{"a jump host's ssh -G prints, then fails", map[string]string{"vm.example.com": "proxyjump a\n", "a": "!controlpath /tmp/cm/a\n"}, nil, false},
+			{"a jump that cannot be followed", map[string]string{"vm.example.com": "proxyjump -bad\n"}, nil, false},
 			{"jump hosts that fail or name none add nothing", map[string]string{
 				"vm.example.com": "controlpath /tmp/cm/vm\nproxyjump a,b\n",
 				"b":              "controlpath none\n",
-			}, []string{"/tmp/cm/vm"}},
+			}, []string{"/tmp/cm/vm"}, false},
 		} {
-			if got := sshControlPaths(t.Context(), fakeSSH(t, tc.configs, ""), masterCheck); !slices.Equal(got, tc.want) {
-				t.Errorf("%s: paths %q, want %q", tc.name, got, tc.want)
+			got, complete := sshControlPaths(t.Context(), fakeSSH(t, tc.configs, ""), masterCheck)
+			if !slices.Equal(got, tc.want) || complete != tc.complete {
+				t.Errorf("%s: paths %q complete %v, want %q %v", tc.name, got, complete, tc.want, tc.complete)
 			}
 		}
 	})
@@ -440,8 +443,9 @@ func TestSSHControlPaths(t *testing.T) {
 				"b":              "controlpath /tmp/cm/b\n",
 			}, tc.hang)
 			start := time.Now()
-			if got := sshControlPaths(t.Context(), s, 300*time.Millisecond); !slices.Equal(got, tc.want) {
-				t.Fatalf("paths %q, want %q", got, tc.want)
+			got, complete := sshControlPaths(t.Context(), s, 300*time.Millisecond)
+			if !slices.Equal(got, tc.want) || complete {
+				t.Fatalf("paths %q complete %v, want %q, incomplete", got, complete, tc.want)
 			}
 			if d := time.Since(start); d > 10*time.Second {
 				t.Fatalf("took %v", d)
@@ -500,7 +504,10 @@ func TestControlPathsWithThisSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := transport.SSHEndpoint{SSH: sshPath, Host: "vm.example.invalid", Pager: "/usr/local/bin/pager", Options: []string{"-F", cfg}}
-	paths := sshControlPaths(t.Context(), s, masterCheck)
+	paths, complete := sshControlPaths(t.Context(), s, masterCheck)
+	if !complete {
+		t.Fatal("ssh -G did not answer for the host and both hops")
+	}
 	if len(paths) != 3 || !strings.HasPrefix(paths[0], dir+"/v-") || !strings.HasPrefix(paths[1], dir+"/j-") || !strings.HasPrefix(paths[2], dir+"/j-") ||
 		paths[1] == paths[2] || strings.Contains(strings.Join(paths, " "), "%") {
 		t.Fatalf("ssh -G names %q, want the host's and two hops', %%C expanded", paths)
@@ -528,7 +535,8 @@ func TestControlPathsWithThisSSH(t *testing.T) {
 		}
 		n := s
 		n.Host = tc.host
-		if got, want := sshControlPaths(t.Context(), n, masterCheck), transport.ControlPath(out); !slices.Equal(got, []string{want}) || want == "" {
+		got, _ := sshControlPaths(t.Context(), n, masterCheck)
+		if want := transport.ControlPath(out); !slices.Equal(got, []string{want}) || want == "" {
 			t.Fatalf("%s: paths %q, want %q", tc.host, got, want)
 		}
 	}
@@ -557,14 +565,18 @@ func TestOpenWatchesSSHLinksOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name string
-		cfg  config.Link
-		want bool
+		name       string
+		cfg        config.Link
+		want, gate bool
 	}{
-		{"ssh", config.Link{SSH: &config.SSH{Host: "vm.example.com", Pager: "/usr/local/bin/pager"}}, runtime.GOOS != "windows"},
-		{"exec", config.Link{Exec: &config.Exec{Argv: []string{pager}}}, false},
+		{"ssh", config.Link{SSH: &config.SSH{Host: "vm.example.com", Pager: "/usr/local/bin/pager"}}, runtime.GOOS != "windows", false},
+		{"ssh, waiting for a master", config.Link{SSH: &config.SSH{Host: "vm.example.com", Pager: "/usr/local/bin/pager", WaitForMaster: true}}, true, true},
+		{"exec", config.Link{Exec: &config.Exec{Argv: []string{pager}}}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.gate && runtime.GOOS == "windows" {
+				t.Skip("Windows refuses wait_for_master (TestOpenRefusesWaitForMasterOnWindows)")
+			}
 			tc.cfg.Peer, tc.cfg.RemotePeer = "vm", "laptop"
 			tc.cfg.PollOutbound, tc.cfg.PollInbound = 5*time.Second, 30*time.Second
 			l, err := Open(t.Context(), Options{
@@ -577,6 +589,9 @@ func TestOpenWatchesSSHLinksOnly(t *testing.T) {
 			defer l.Close()
 			if got := l.controlPaths != nil; got != tc.want {
 				t.Fatalf("looks for a master: %v, want %v", got, tc.want)
+			}
+			if got := l.gate != nil; got != tc.gate {
+				t.Fatalf("waits for a master: %v, want %v", got, tc.gate)
 			}
 		})
 	}

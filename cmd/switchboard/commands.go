@@ -67,6 +67,11 @@ func cmdOnce(args []string, stdout, stderr io.Writer) int {
 		outcomes := l.Once(ctx)
 		l.Close()
 		for i, o := range outcomes {
+			if o.Code == link.CodeNoMaster {
+				fmt.Fprintf(stdout, "%s %s: no ssh master listens; run `ssh %s` once, then try again\n", n, directionNames[i], a.cfg.Links[n].SSH.Host)
+				code = 1
+				continue
+			}
 			fmt.Fprintf(stdout, "%s %s: %s\n", n, directionNames[i], describe(n, o))
 			if o.Class != round.Idle && o.Class != round.OK {
 				code = 1
@@ -126,6 +131,13 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 		far, err := link.FarEndpoint(cfg, "")
 		if err != nil {
 			code = fail(stderr, fmt.Errorf("link %s: %w", n, err))
+			continue
+		}
+		// A link that waits for an ssh master would not reach the far side
+		// now; neither does check.
+		if why := link.MasterProblem(context.Background(), far, cfg); why != "" {
+			code = 1
+			fmt.Fprintf(stdout, "%s: %s\n", n, why)
 			continue
 		}
 		res := link.Check(context.Background(), a.runner(), a.local(), far, cfg.Peer, cfg.RemotePeer)
@@ -205,6 +217,9 @@ type directionStatus struct {
 	// waiting or polling then and a crash can leave either behind.
 	WaitingSince *time.Time `json:"waiting_since,omitempty"`
 	NoWaitUntil  *time.Time `json:"no_wait_until,omitempty"`
+	// Held since then: the link waits for an ssh master (wait_for_master).
+	// Likewise only while running and unstopped.
+	MasterWaitSince *time.Time `json:"master_wait_since,omitempty"`
 }
 
 type linkStatus struct {
@@ -304,6 +319,8 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 			}
 			between := "-"
 			switch {
+			case d.MasterWaitSince != nil:
+				between = "waiting for an ssh master since " + when(d.MasterWaitSince)
 			case d.WaitingSince != nil:
 				between = "waiting since " + when(d.WaitingSince)
 			case d.NoWaitUntil != nil:
@@ -329,7 +346,7 @@ func dirStatus(d state.Direction, live bool) directionStatus {
 	s := directionStatus{Class: d.Class, Code: d.Code, Pending: len(d.PendingAck), Failures: d.ConsecutiveFailures,
 		LastContact: opt(d.LastContact), LastSuccess: opt(d.LastSuccess), NotBefore: opt(d.NotBefore)}
 	if live {
-		s.WaitingSince, s.NoWaitUntil = opt(d.WaitingSince), opt(d.NoWaitUntil)
+		s.WaitingSince, s.NoWaitUntil, s.MasterWaitSince = opt(d.WaitingSince), opt(d.NoWaitUntil), opt(d.MasterWaitSince)
 	}
 	return s
 }

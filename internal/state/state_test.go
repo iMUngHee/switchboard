@@ -69,7 +69,7 @@ func TestPendingAckSurvivesRestart(t *testing.T) {
 			ConsecutiveFailures: 2,
 			PendingAck:          pending,
 		},
-		Inbound:         Direction{Class: "idle", LastContact: at(2), WaitingSince: at(4), NoWaitUntil: at(5)},
+		Inbound:         Direction{Class: "idle", LastContact: at(2), WaitingSince: at(4), NoWaitUntil: at(5), MasterWaitSince: at(6)},
 		LastLocalStore:  storeID,
 		LastRemoteStore: "fedcba9876543210fedcba9876543210",
 		NeedsHuman:      true,

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -438,4 +439,184 @@ func TestDescribeSaysAuthStops(t *testing.T) {
 	if !strings.Contains(got, "the link is stopped") || !strings.Contains(got, "`switchboard resume vm`") {
 		t.Fatalf("describe: %q", got)
 	}
+}
+
+// fakeSSH puts an ssh first on PATH that answers `ssh -G` with the
+// ControlPath in $SB_SOCK (none when empty), or fails it when $SB_G_FAIL is
+// set, and logs any other run, which would reach the far side, to the
+// returned file, then fails it as a refused login.
+func fakeSSH(t *testing.T) (log string) {
+	t.Helper()
+	dir := t.TempDir()
+	log = filepath.Join(dir, "remote.log")
+	script := `#!/bin/sh
+case " $* " in
+*" -G "*)
+	[ -n "$SB_G_FAIL" ] && exit 1
+	printf 'hostname vm.example.com\ncontrolpath %s\n' "${SB_SOCK:-none}"
+	exit 0;;
+esac
+echo "$*" >> '` + log + `'
+echo 'Permission denied (publickey).' >&2
+exit 255
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return log
+}
+
+// writeSSHConfig writes a configuration with one ssh link, vm, that waits
+// for an ssh master.
+func writeSSHConfig(t *testing.T, pager, db string) string {
+	t.Helper()
+	text := fmt.Sprintf("version = 1\n\n[pager]\npath = '%s'\ndb = '%s'\n\n[notify]\ncommand = ['%s', 'notify', '{link}', '{state}']\n\n[link.vm]\nremote_peer = 'laptop'\n\n[link.vm.ssh]\nhost = 'vm.example.com'\npager = '/usr/local/bin/pager'\nwait_for_master = true\n",
+		pager, db, testenv.TestPager(t))
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// remoteLog is what fakeSSH logged of runs that would reach the far side.
+func remoteLog(t *testing.T, log string) string {
+	t.Helper()
+	data, err := os.ReadFile(log)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// shortTempDir is a directory short enough for a socket in it.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "sbc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+// TestOnceWithoutMaster: once on a link that waits for an ssh master, with
+// none listening, reaches nothing, says what to do, and fails.
+func TestOnceWithoutMaster(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows refuses wait_for_master")
+	}
+	sandbox(t)
+	s := testenv.NewStores(t)
+	log := fakeSSH(t)
+	t.Setenv("SB_SOCK", filepath.Join(shortTempDir(t), "m"))
+	cfg := writeSSHConfig(t, s.Pager, s.A)
+	code, out, errb := cli(t, "once", "--config", cfg)
+	if code != 1 || strings.Count(out, "no ssh master listens; run `ssh vm.example.com` once, then try again") != 2 {
+		t.Fatalf("once: exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errb)
+	}
+	if got := remoteLog(t, log); got != "" {
+		t.Fatalf("once ran ssh to the far side:\n%s", got)
+	}
+}
+
+// TestCheckWaitForMaster: check on a link that waits for an ssh master says
+// why it would hold, without reaching the far side, and with a master
+// listening goes on to the far side as before.
+func TestCheckWaitForMaster(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows refuses wait_for_master")
+	}
+	sandbox(t)
+	s := testenv.NewStores(t)
+	log := fakeSSH(t)
+	cfg := writeSSHConfig(t, s.Pager, s.A)
+	sock := filepath.Join(shortTempDir(t), "m")
+	for _, tc := range []struct {
+		name, sock, gFail, want string
+	}{
+		{"ssh -G fails", sock, "1", "vm: wait_for_master: ssh -G did not answer for vm.example.com or a hop of its ProxyJump"},
+		{"no ControlPath", "", "", "vm: wait_for_master needs a ControlPath in ssh_config for vm.example.com or a hop of its ProxyJump"},
+		{"no master", sock, "", "vm: no ssh master listens for vm.example.com: run `ssh vm.example.com` once, then check again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SB_SOCK", tc.sock)
+			t.Setenv("SB_G_FAIL", tc.gFail)
+			code, out, _ := cli(t, "check", "--config", cfg)
+			if code != 1 || !strings.Contains(out, tc.want) {
+				t.Fatalf("check: exit %d\n%s\nwant %q", code, out, tc.want)
+			}
+			if got := remoteLog(t, log); got != "" {
+				t.Fatalf("check ran ssh to the far side:\n%s", got)
+			}
+		})
+	}
+	t.Run("a master listens", func(t *testing.T) {
+		t.Setenv("SB_SOCK", sock)
+		t.Setenv("SB_G_FAIL", "")
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		code, out, _ := cli(t, "check", "--config", cfg)
+		if code != 1 || !strings.Contains(remoteLog(t, log), "relay id") {
+			t.Fatalf("check: exit %d, remote runs %q\n%s\nwant the far side asked for its relay id", code, remoteLog(t, log), out)
+		}
+	})
+}
+
+// TestStatusMasterWait: status shows a direction held for an ssh master
+// while a running switchboard holds the link and has not stopped it, and
+// nothing otherwise.
+func TestStatusMasterWait(t *testing.T) {
+	sandbox(t)
+	s := testenv.NewStores(t)
+	cfg := writeConfig(t, s.Pager, s.A, []string{s.Pager}, map[string]string{"PAGER_DB": s.B})
+	dir, err := paths.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	id := state.Key(strings.TrimSpace(string(s.Run(t, s.A, "relay", "id"))), "vm")
+	since := time.Date(2026, 12, 1, 13, 27, 51, 0, time.UTC)
+	stored := state.Link{Inbound: state.Direction{Class: "idle", MasterWaitSince: since}}
+	if err := state.Save(dir, id, stored); err != nil {
+		t.Fatal(err)
+	}
+	want := "waiting for an ssh master since " + since.Local().Format(time.DateTime)
+	absent := func(when string) {
+		t.Helper()
+		if out := mustCLI(t, "status", "--config", cfg); strings.Contains(out, "ssh master") {
+			t.Errorf("%s: status shows the hold:\n%s", when, out)
+		}
+		if raw := mustCLI(t, "status", "--config", cfg, "--json"); strings.Contains(raw, "master_wait_since") {
+			t.Errorf("%s: status --json shows the hold:\n%s", when, raw)
+		}
+	}
+	absent("no daemon")
+
+	lock, err := state.TryLock(dir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if out := mustCLI(t, "status", "--config", cfg); !strings.Contains(out, want) {
+		t.Errorf("status:\n%s\nwant %q", out, want)
+	}
+	if l := status(t, cfg).Links[0]; l.Inbound.MasterWaitSince == nil || !l.Inbound.MasterWaitSince.Equal(since) || l.Outbound.MasterWaitSince != nil {
+		t.Errorf("status --json: %+v", l)
+	}
+	if raw := mustCLI(t, "status", "--config", cfg, "--json"); !strings.Contains(raw, `"master_wait_since": "`) {
+		t.Errorf("status --json does not name it master_wait_since:\n%s", raw)
+	}
+
+	stored.NeedsHuman = true
+	if err := state.Save(dir, id, stored); err != nil {
+		t.Fatal(err)
+	}
+	absent("stopped, with a daemon")
 }

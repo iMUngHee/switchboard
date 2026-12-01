@@ -174,6 +174,23 @@ func TestJumps(t *testing.T) {
 	}
 }
 
+// TestHasProxyJump tells a ProxyJump that names hops, followed or not, from
+// none at all.
+func TestHasProxyJump(t *testing.T) {
+	for config, want := range map[string]bool{
+		"proxyjump jump\n":                 true,
+		"proxyjump -oProxyCommand=evil\n":  true,
+		"proxyjump none\n":                 false,
+		"proxyjump NONE\r\n":               false,
+		"hostname vm.example.com\n":        false,
+		"controlpath /tmp/cm/x\nuser me\n": false,
+	} {
+		if got := HasProxyJump([]byte(config)); got != want {
+			t.Errorf("HasProxyJump(%q) = %v, want %v", config, got, want)
+		}
+	}
+}
+
 // TestJumpConfigCommand: a hop's ssh -G gets what ssh gives its own command
 // for the hop, -F from the round's options, -l, -p and the hops before it
 // with -J, and nothing else of the round's.

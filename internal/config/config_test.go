@@ -227,3 +227,35 @@ command = ["/usr/local/bin/my-notifier", "{link}", "{state}", "{hint}"]
 		t.Errorf("Load of a missing file: %v, want an error naming it", err)
 	}
 }
+
+// TestWaitForMaster: link.NAME.ssh.wait_for_master is an optional boolean,
+// false when absent.
+func TestWaitForMaster(t *testing.T) {
+	ssh := "host = \"vm.example.com\"\npager = \"/p\"\n"
+	for _, tc := range []struct {
+		name, line string
+		want       bool
+		err        string
+	}{
+		{"absent", "", false, ""},
+		{"true", "wait_for_master = true", true, ""},
+		{"false", "wait_for_master = false", false, ""},
+		{"a string", "wait_for_master = \"yes\"", false, "cfg.toml: link.vm.ssh.wait_for_master: must be a boolean, not a string"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Parse([]byte(head+sshWith(ssh+tc.line)), "cfg.toml")
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("Parse: %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if got := cfg.Links["vm"].SSH.WaitForMaster; got != tc.want {
+				t.Fatalf("WaitForMaster = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

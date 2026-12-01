@@ -64,6 +64,9 @@ type SSH struct {
 	Host    string
 	Pager   string
 	Options []string // placed before the preset's own options
+	// WaitForMaster holds every ssh the link would run until an ssh master
+	// listens on a ControlPath of the host or of a hop of its ProxyJump.
+	WaitForMaster bool
 }
 
 // Exec reaches the far side with any command that runs pager there; Argv is
@@ -102,9 +105,10 @@ type linkTable struct {
 }
 
 type sshTable struct {
-	Host    any `toml:"host"`
-	Pager   any `toml:"pager"`
-	Options any `toml:"options"`
+	Host          any `toml:"host"`
+	Pager         any `toml:"pager"`
+	Options       any `toml:"options"`
+	WaitForMaster any `toml:"wait_for_master"`
 }
 
 type execTable struct {
@@ -380,6 +384,13 @@ func (c *checker) ssh(key string, t *sshTable) *SSH {
 		s.Pager = p
 	}
 	s.Options, _ = c.strs(key+".options", t.Options)
+	switch v := t.WaitForMaster.(type) {
+	case nil:
+	case bool:
+		s.WaitForMaster = v
+	default:
+		c.fail(key+".wait_for_master", "must be a boolean, not %s", kind(v))
+	}
 	return s
 }
 

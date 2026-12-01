@@ -50,6 +50,13 @@ switchboard service install
   Without a ControlMaster, or on Windows, run `switchboard resume vm` too.
   Nothing is lost meanwhile: mail waits on its sender until a round carries
   it.
+- When only that login lets ssh in, say a jump host that asks for a second
+  factor, set `wait_for_master = true` under `[link.vm.ssh]`. Then a laptop
+  that boots or wakes without a master runs no ssh at all: no failure while
+  the network comes up, no stop, no notification. Each direction looks for a
+  master every 30 seconds, finding the ControlPaths with `ssh -G` as above,
+  and runs once `ssh vm.example.com` has left one up. `switchboard status`
+  shows it waiting meanwhile.
 
 ## A dual-boot desktop and a Raspberry Pi
 

@@ -39,13 +39,10 @@ const (
 // it resumed for is kept in memory only, so a new process, after a restart or
 // an upgrade, may resume once for a master an earlier one already tried.
 func (l *Link) watchLogin(ctx context.Context) {
-	if l.controlPaths == nil {
+	if l.controlPaths == nil && l.gate == nil {
 		return
 	}
-	every := l.loginEvery
-	if every <= 0 {
-		every = LoginWatch
-	}
+	every := l.loginInterval()
 	// A stop lasts from one resume to the next: each asks ssh -G again, in
 	// case the configuration changed. Within a stop the answer holds, none
 	// included: a ControlMaster added meanwhile takes a resume.
@@ -56,13 +53,26 @@ func (l *Link) watchLogin(ctx context.Context) {
 		look, stop := l.stoppedOverLogin(), l.resumes
 		l.mu.Unlock()
 		if look {
-			if !asked || askedIn != stop {
+			switch {
+			case l.gate != nil:
+				// wait_for_master: the gate's answer, which a stop drops and
+				// a failed or masterless look asks again.
+				var ok bool
+				if paths, ok, _ = l.gate.controlPaths(ctx); !ok {
+					paths = nil
+				}
+			case !asked || askedIn != stop:
 				paths, asked, askedIn = l.controlPaths(ctx), true, stop
 			}
+			found := false
 			for _, p := range paths {
 				if m, ok := listening(ctx, p); ok {
-					l.resumeOnLogin(m)
+					found = true
+					l.resumeOnLogin(m, stop)
 				}
+			}
+			if l.gate != nil && !found {
+				l.gate.noMaster()
 			}
 		}
 		t := time.NewTimer(l.jitter(every))
@@ -76,27 +86,46 @@ func (l *Link) watchLogin(ctx context.Context) {
 }
 
 // resumeOnLogin resumes the link for the master whose socket is m, unless
-// the link no longer waits on a login or it resumed for m before. The look
-// ran outside the lock, so the link may have changed meanwhile.
-func (l *Link) resumeOnLogin(m os.FileInfo) {
+// the link no longer waits on a login, is no longer in the stop the look was
+// made in (stop counts resumes), or it resumed for m before. The look ran
+// outside the lock, so the link may have changed meanwhile.
+func (l *Link) resumeOnLogin(m os.FileInfo, stop uint64) {
 	l.mu.Lock()
-	if !l.stoppedOverLogin() {
+	if !l.stoppedOverLogin() || l.resumes != stop {
 		l.mu.Unlock()
 		return
 	}
-	if slices.ContainsFunc(l.resumedFor, func(r os.FileInfo) bool { return sameMaster(r, m) }) {
+	if !l.tried(m) {
 		l.mu.Unlock()
 		l.opt.Log.Debug("ssh master already resumed for", "link", l.opt.Name)
 		return
-	}
-	l.resumedFor = append(l.resumedFor, m)
-	if len(l.resumedFor) > maxResumedFor {
-		l.resumedFor = l.resumedFor[1:]
 	}
 	l.resume()
 	l.mu.Unlock()
 	l.opt.Log.Info("link resumed", "link", l.opt.Name, "by", "ssh master")
 	l.wakeAll()
+}
+
+// tried remembers master m as one the link has tried, and reports false when
+// it already was. The caller holds l.mu.
+func (l *Link) tried(m os.FileInfo) bool {
+	if slices.ContainsFunc(l.resumedFor, func(r os.FileInfo) bool { return sameMaster(r, m) }) {
+		return false
+	}
+	l.resumedFor = append(l.resumedFor, m)
+	if len(l.resumedFor) > maxResumedFor {
+		l.resumedFor = l.resumedFor[1:]
+	}
+	return true
+}
+
+// loginInterval is how often a link looks for a master: loginEvery, or
+// LoginWatch.
+func (l *Link) loginInterval() time.Duration {
+	if l.loginEvery > 0 {
+		return l.loginEvery
+	}
+	return LoginWatch
 }
 
 // stoppedOverLogin says whether the link is stopped by ssh's credentials
@@ -122,25 +151,33 @@ func (l *Link) stoppedOverLogin() bool {
 // ControlPath `ssh -G` names for the host, then those it names for each hop
 // of the host's ProxyJump, asked as ssh asks for that hop. A ProxyCommand is
 // not followed. Each ssh -G gets each to answer; hosts that name none, or do
-// not answer, add nothing.
-func sshControlPaths(ctx context.Context, s transport.SSHEndpoint, each time.Duration) []string {
+// not answer, add nothing. complete says every one answered: the host, a
+// ProxyJump's hops that could be read, and each of their ssh -G.
+func sshControlPaths(ctx context.Context, s transport.SSHEndpoint, each time.Duration) (paths []string, complete bool) {
 	out, ok := sshConfig(ctx, s.ConfigCommand(), each)
 	if !ok {
-		return nil
+		return nil, false
 	}
-	var paths []string
+	complete = true
 	add := func(p string) {
 		if p != "" && !slices.Contains(paths, p) {
 			paths = append(paths, p)
 		}
 	}
 	add(transport.ControlPath(out))
-	for _, j := range transport.Jumps(out) {
-		if hop, ok := sshConfig(ctx, s.JumpConfigCommand(j), each); ok {
-			add(transport.ControlPath(hop))
-		}
+	jumps := transport.Jumps(out)
+	if len(jumps) == 0 && transport.HasProxyJump(out) {
+		complete = false
 	}
-	return paths
+	for _, j := range jumps {
+		hop, ok := sshConfig(ctx, s.JumpConfigCommand(j), each)
+		if !ok {
+			complete = false
+			continue
+		}
+		add(transport.ControlPath(hop))
+	}
+	return paths, complete
 }
 
 // sshConfig runs an ssh -G command for at most d and returns what it

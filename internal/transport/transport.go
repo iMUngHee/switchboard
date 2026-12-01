@@ -207,6 +207,13 @@ func Jumps(config []byte) []Jump {
 	return out
 }
 
+// HasProxyJump says whether what ConfigCommand printed names a ProxyJump,
+// whether or not Jumps can follow its hops.
+func HasProxyJump(config []byte) bool {
+	v := configValue(config, "proxyjump")
+	return v != "" && !strings.EqualFold(v, "none")
+}
+
 // parseJump reads one hop, [ssh://][user@]host[:port], with the host as
 // ValidateHost admits it and the user and port of safe characters only. A
 // bracketed host, as ssh -G prints a numeric one, is kept without its
