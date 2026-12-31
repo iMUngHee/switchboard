@@ -14,7 +14,7 @@ const (
 	DrainTime      = 30 * time.Second // or this long, whichever comes first
 	RetryCap       = 5 * time.Minute  // the longest backoff after a pager failure
 	OfflineCap     = 30 * time.Second // the longest wait while the far side is unreachable, within OfflineGrace
-	OfflineProbe   = 30 * time.Minute // past OfflineGrace, how often an unreachable far side is tried
+	OfflineProbe   = 5 * time.Minute  // past OfflineGrace, how often an unreachable far side is tried
 	OfflineGrace   = 10 * time.Minute // unreachable this long after the last contact: tell a person
 	DegradedRuns   = 5                // the same failure this many times …
 	DegradedWindow = 15 * time.Minute // … within this long: tell a person, keep retrying
@@ -46,9 +46,10 @@ type direction struct {
 	streakAt   []time.Time // when each failure of that streak happened, within DegradedWindow
 	isDegraded bool        // a streak got long enough; it holds until a success or a resume
 
-	settled bool // the last round left nothing to carry, so the next pause may wait for mail
-	woke    bool // the pause before the last round ended on relay wait's "ready"
-	probing bool // offline past OfflineGrace: the pause is OfflineProbe, cut short by a wake
+	failedWaits int  // consecutive broken waits, independent of round failures
+	settled     bool // the last round left nothing to carry, so the next pause may wait for mail
+	woke        bool // the pause before the last round ended on relay wait's "ready"
+	probing     bool // offline past OfflineGrace: the pause is OfflineProbe, cut short by a wake
 }
 
 // after records outcome o, which ended at now, and returns how long to wait
@@ -113,7 +114,7 @@ func (d *direction) after(o round.Outcome, now time.Time, jitter func(time.Durat
 	case round.Offline:
 		d.drained = 0
 		d.fail(o, now, jitter)
-		wait = min(jitter(backoff(d.poll, st.ConsecutiveFailures, OfflineCap)), OfflineCap)
+		wait = min(jitter(backoff(time.Second, st.ConsecutiveFailures, OfflineCap)), OfflineCap)
 	case round.Auth:
 		// Only a person can fix it (ssh HOST once, a key, a host key), and
 		// every retry reaches the far side's login again: the link stops

@@ -15,10 +15,9 @@ import (
 	"testing"
 )
 
-// PagerVersion is the pager the tests prove switchboard against: the commit
-// that adds relay wait to the relay contract. switchboard still works with a
-// pager from before it, by polling; the link tests cover that with testpager.
-const PagerVersion = "65515fe8c830d16be89d1c80f34518032ebccbe8"
+// PagerVersion pins the pager used for real mail and SSH tests. Older
+// senders can poll or use the original one-second relay wait.
+const PagerVersion = "99d3350fbe418283bf135bf4f86b897659df8a49"
 
 var (
 	pagerOnce sync.Once

@@ -36,7 +36,7 @@ switchboard service install
   or a jump host that asks for one, batch-mode ssh fails until a person runs
   `ssh vm.example.com` once. switchboard waits ten minutes after waking before
   it says the far side is offline, then shows the link's hint, and from then on
-  tries it every 30 minutes, and at once whenever the laptop wakes. If ssh says
+  tries it roughly every 5 minutes, and at once whenever the laptop wakes. If ssh says
   the key or host key is the problem, it says so at once and stops trying, since
   every try would knock on the far side's login again: run `ssh vm.example.com`
   once. With a ControlMaster, for the host or for a jump host its ProxyJump
@@ -98,9 +98,9 @@ The Linux side is the same with `remote_peer = "linux"` and its own pager path.
   every pair of stores that exchanges mail must be peers, each with its own
   link. The two operating systems of a dual-boot desktop can never mail each
   other through the Pi.
-- **No push.** The far side cannot start anything. Its mail arrives about a
-  second after it is waiting while switchboard holds a `relay wait` open there,
-  and within `poll_inbound` when the far pager has no `relay wait`.
+- **No push.** The far side cannot start anything. With `relay wait`
+  open, pager 0.15.3 checks for outgoing mail on writes as well as once
+  a second. Without `relay wait`, switchboard polls every `poll_inbound`.
 - **The far shell.** The ssh link runs pager through the far side's login shell,
   which must be a POSIX one and print nothing to stdout before pager does. A
   banner there is caught by `switchboard check`.

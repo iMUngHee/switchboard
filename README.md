@@ -25,7 +25,24 @@ window opens at logon, and keep it beside `switchboard.exe`:
 go build -ldflags=-H=windowsgui -o switchboardw.exe github.com/iMUngHee/switchboard/cmd/switchboard
 ```
 
-## Pair the two stores
+## First SSH link
+
+With pager on your PATH and SSH access to the other machine, create the
+configuration and enroll both stores in one command. The remote pager path
+must be absolute. Here the local store calls the other one `vm`, and the
+other store calls this one `laptop`.
+
+```sh
+switchboard enroll --ssh vm.example.com --remote-peer laptop --remote-pager /home/me/.local/bin/pager vm
+switchboard service install
+```
+
+Check for `vm: ok` before installing the service. To run in the foreground,
+use `switchboard run`. The first command never overwrites a file. If SSH
+fails after creation, correct the connection or edit the file and retry
+with `switchboard enroll vm`. For more links or custom paths, see below.
+
+## Pair the two stores manually
 
 Each store must know the other by its id, so a transport that lands on the
 wrong database fails instead of delivering there. Here the laptop calls the

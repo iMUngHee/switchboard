@@ -62,7 +62,7 @@ func TestSchedulerTiming(t *testing.T) {
 		{"a cut round reruns twice at once, then backs off", 0, repeat(4, rerun),
 			[]time.Duration{0, 0, s(5), 0}},
 		{"an unreachable far side retries, capped at 30 seconds", 0, repeat(6, offline),
-			[]time.Duration{s(5), s(10), s(20), s(30), s(30), s(30)}},
+			[]time.Duration{s(1), s(2), s(4), s(8), s(16), s(30)}},
 		{"an auth failure schedules nothing: the link stops", 0, repeat(2, auth),
 			[]time.Duration{0, 0}},
 		{"a timeout backs off like a pager failure", 0, repeat(3, round.Outcome{Class: round.Timeout, Code: round.CodeDeadline}),

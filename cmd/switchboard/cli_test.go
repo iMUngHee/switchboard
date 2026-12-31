@@ -620,3 +620,44 @@ func TestStatusMasterWait(t *testing.T) {
 	}
 	absent("stopped, with a daemon")
 }
+
+func TestFirstLink(t *testing.T) {
+	sandbox(t)
+	cfg := filepath.Join(t.TempDir(), "config.toml")
+	args := []string{"enroll", "--config", cfg, "--ssh", "vm.example.com", "vm"}
+	if code, _, _ := cli(t, args...); code != 2 {
+		t.Fatalf("missing ssh arguments: exit %d", code)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("the local ssh stand-in is a shell script")
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(testenv.Pager(t), filepath.Join(dir, "pager")); err != nil {
+		t.Fatal(err)
+	}
+	// Deliver the command to a second home without contacting an ssh server.
+	script := `#!/bin/sh
+while [ "$1" != "--" ]; do shift || exit 1; done
+[ "$2" = vm.example.com ] || exit 1
+export HOME="$FAR_HOME"
+unset PAGER_DB
+set -- $3
+[ "$1" = /bin/pager ] || exit 1
+shift
+exec pager "$@"
+`
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAR_HOME", t.TempDir())
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	args = append(args, "--remote-peer", "laptop", "--remote-pager", "/bin/pager")
+	if out := mustCLI(t, args...); !strings.Contains(out, "vm: ok") {
+		t.Fatal(out)
+	}
+	if code, _, _ := cli(t, args...); code != 1 {
+		t.Fatal("replaced existing configuration")
+	}
+	mustCLI(t, "enroll", "--config", cfg)
+	mustCLI(t, "check", "--config", cfg)
+}

@@ -9,12 +9,16 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
+	"github.com/iMUngHee/switchboard/internal/config"
 	"github.com/iMUngHee/switchboard/internal/link"
+	"github.com/iMUngHee/switchboard/internal/paths"
 	"github.com/iMUngHee/switchboard/internal/round"
 	"github.com/iMUngHee/switchboard/internal/state"
 )
@@ -159,9 +163,40 @@ func cmdEnroll(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	cfgFlag := fs.String("config", "", "configuration file")
+	host := fs.String("ssh", "", "create a first link to this ssh host")
+	remote := fs.String("remote-peer", "", "name for this store on the far side")
+	farPager := fs.String("remote-pager", "", "absolute path to pager on the far side")
 	pos, code, ok := flags(fs, args)
 	if !ok {
 		return code
+	}
+	create := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name != "config" {
+			create = true
+		}
+	})
+	if create {
+		if len(pos) != 1 || *host == "" || *remote == "" || *farPager == "" {
+			fmt.Fprintln(stderr, "usage: switchboard enroll --ssh HOST --remote-peer NAME --remote-pager PATH LINK")
+			return 2
+		}
+		path, _, err := paths.ConfigFile(*cfgFlag)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		pager, err := exec.LookPath("pager")
+		if err != nil {
+			return fail(stderr, err)
+		}
+		pager, err = filepath.Abs(pager)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		if err := config.CreateSSH(path, pager, pos[0], *remote, config.SSH{Host: *host, Pager: *farPager}); err != nil {
+			return fail(stderr, err)
+		}
+		fmt.Fprintln(stderr, "created", path)
 	}
 	a, err := load(*cfgFlag, stderr)
 	if err != nil {

@@ -23,6 +23,7 @@ commands:
   run      [--config FILE]                 carry mail on every link until stopped
   once     [--config FILE] [--debug] [LINK…] run one round each way now
   check    [--config FILE] [LINK…]          verify both stores enrolled each other
+  enroll   --ssh HOST --remote-peer NAME --remote-pager PATH LINK  create and enroll the first link
   enroll   [--config FILE] [LINK…]          enroll both stores with each other where missing
   status   [--config FILE] [--json] [LINK…] show each link's state
   resume   [--config FILE] LINK             clear a stopped link and run it again

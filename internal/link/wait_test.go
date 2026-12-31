@@ -664,3 +664,12 @@ func loggedArgs(t *testing.T, log string) [][]string {
 	}
 	return out
 }
+
+func TestBrokenWaitRecoversBeforePoll(t *testing.T) {
+	l := noSleep(waitLink(t, newClock(), newWaiter(waitFailed)))
+	l.runRound = always(idle)
+	l.step(t.Context(), l.dirs[1])
+	if took := timedPause(t, l); took >= l.dirs[1].poll/2 {
+		t.Fatalf("lost wait took %v to retry", took)
+	}
+}

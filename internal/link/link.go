@@ -333,10 +333,13 @@ func (l *Link) await(ctx context.Context, i int, d *direction) bool {
 }
 
 // answered acts on what relay wait said: a round now on "ready" and on
-// "timeout", which is the safety poll; otherwise an ordinary poll sleep
-// first. A side without relay wait is polled for WaitRetry before it is
+// "timeout", which is the safety poll; otherwise back off from a short retry to
+// the ordinary poll interval. A side without relay wait is polled for WaitRetry before it is
 // asked again.
 func (l *Link) answered(ctx context.Context, i int, d *direction, a waitAnswer) bool {
+	if a != waitFailed {
+		d.failedWaits = 0
+	}
 	switch a {
 	case waitReady:
 		l.mu.Lock()
@@ -365,7 +368,10 @@ func (l *Link) answered(ctx context.Context, i int, d *direction, a waitAnswer) 
 				return ctx.Err() == nil
 			}
 		}
-		l.opt.Log.Debug("relay wait failed, polling once", "link", l.opt.Name, "direction", d.name)
+		d.failedWaits++
+		delay := backoff(250*time.Millisecond, d.failedWaits, d.poll)
+		l.opt.Log.Debug("relay wait failed, polling once", "link", l.opt.Name, "direction", d.name, "retry_in", delay)
+		return l.sleep(ctx, i, delay)
 	}
 	return l.sleep(ctx, i, d.poll)
 }

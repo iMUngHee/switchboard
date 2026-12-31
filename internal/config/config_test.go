@@ -259,3 +259,26 @@ func TestWaitForMaster(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateSSH(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nested", "config.toml")
+	ssh := SSH{Host: "-bad", Pager: "/usr/bin/pager"}
+	if err := CreateSSH(path, localPager, "vm", "laptop", ssh); err == nil {
+		t.Fatal("accepted an ssh option")
+	}
+	ssh.Host = "vm.example.com"
+	if err := CreateSSH(path, localPager, "vm", "laptop", ssh); err != nil {
+		t.Fatal(err)
+	}
+	if err := CreateSSH(path, localPager, "new", "other", ssh); !os.IsExist(err) {
+		t.Fatalf("expected exclusive creation, got %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := cfg.Links["vm"]
+	if cfg.Pager.Path != localPager || link.RemotePeer != "laptop" || link.SSH == nil || link.SSH.Host != ssh.Host || link.SSH.Pager != ssh.Pager {
+		t.Fatalf("bad configuration: %+v", cfg)
+	}
+}

@@ -18,6 +18,15 @@ The first of these that is set wins:
 `switchboard service install` writes the absolute path of the file it read into
 the service, so the service reads the same one.
 
+## Create the first SSH link
+
+`switchboard enroll --ssh HOST --remote-peer NAME --remote-pager PATH LINK`
+looks up the local pager on PATH, creates the selected file and enrolls
+both stores. LINK is the name for the far store, NAME the name for this
+store on the far side. PATH is the absolute pager path there. Supply
+`--config FILE` to choose a different file. If the file already exists,
+edit it and run `switchboard enroll LINK` without the creation flags.
+
 ## Every key
 
 ```toml
@@ -76,9 +85,11 @@ name a peer other than the one pager lists.
   carried at once, without waiting for the next poll.
 - Both are fallbacks when the pager mail comes from has `relay wait` (its
   `pager help` lists it): a direction with nothing left to carry asks that
-  pager to say when mail is waiting, and runs its next round about a second
-  after it is, or after five minutes at the latest. The intervals apply after a
-  failure or a deferral, and against a pager without `relay wait`, which is
+  pager to say when mail is waiting. Pager 0.15.3 also watches for writes
+  between the one-second checks. Each wait ends after five minutes at most.
+  A broken wait triggers a round after 250 ms. Repeated failures double
+  this delay up to the poll interval. The intervals also apply after a
+  deferral, and against a pager without `relay wait`, which is
   asked again an hour later. While switchboard runs, `switchboard status` shows
   which a direction is doing: `waiting since` a time, or
   `polling: no relay wait there, asks again` at a time (in `--json`,
@@ -139,7 +150,7 @@ macOS shows a notification, Linux uses `notify-send` when it is installed, and
 Windows writes to the log. The states are `auth`, `offline`, `degraded`,
 `needs-human`, and `ok` when the link works again. After `auth` the link stops
 until `switchboard resume`, or until a login leaves a ControlMaster up; after
-`offline` it is tried every 30 minutes, and at once when the machine wakes. A
+`offline` it is tried roughly every 5 minutes, and at once when the machine wakes. A
 link with `wait_for_master` tells nothing while it waits for a master.
 
 ## State and logs
